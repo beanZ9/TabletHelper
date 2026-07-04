@@ -1,13 +1,13 @@
 using System;
-using System.Collections;
 using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
 using System.Linq;
 using System.Numerics;
-using System.Runtime.CompilerServices;
 using System.Text;
 using ExileCore2;
+using ExileCore2.PoEMemory;
+using ExileCore2.PoEMemory.Components;
 using ExileCore2.PoEMemory.Elements;
 using ExileCore2.PoEMemory.Elements.InventoryElements;
 using ExileCore2.PoEMemory.MemoryObjects;
@@ -32,12 +32,9 @@ public class TabletHelper : BaseSettingsPlugin<TabletHelperSettings>
 
     private const string PluginVersion = "v1.4";
 
-    // Legacy full path is kept as a fallback. The preferred path is dynamic:
-    // StashElement.StashInventoryPanel.Children[IndexVisibleStash] -> 0 -> 0 -> 0 -> 1 -> 0 -> 0 -> 0.
-    private static readonly int[] LegacySpecialTabletStashItemsContainerPath = { 2, 0, 0, 0, 1, 1, 6, 0, 0, 0, 1, 0, 0, 0 };
-    private static readonly int[] SpecialTabletStashItemsRelativePath = { 0, 0, 0, 1, 0, 0, 0 };
-    private const int MaxSpecialStashTargetedScanNodes = 900;
-    private const int MaxSpecialStashTargetedScanDepth = 12;
+    private static readonly int[] FragmentsStashSubTabsRootPath = { 1, 0, 0, 0, 1 };
+    private static readonly int[] FragmentsStashVisibleItemsPath = { 0, 0 };
+    private const int FragmentsStashSubTabCount = 6;
 
     private InventoryElement? _inventoryPanel;
     private StashElement? _stashPanel;
@@ -133,7 +130,13 @@ public class TabletHelper : BaseSettingsPlugin<TabletHelperSettings>
 
         foreach (var tablet in _tablets.Values)
         {
-            if (tablet == null || !TabletBonusCatalog.IsKnownTabletType(tablet.TabletTypeKey) || !IsUsableRect(tablet.Rect))
+            if (tablet == null)
+                continue;
+
+            if (!TabletBonusCatalog.IsKnownTabletType(tablet.TabletTypeKey))
+                continue;
+
+            if (!IsUsableRect(tablet.Rect))
                 continue;
 
             if (hoveredItemTooltip != null)
@@ -574,10 +577,7 @@ public class TabletHelper : BaseSettingsPlugin<TabletHelperSettings>
 
         ImGui.Indent();
         Checkbox("Live dump unique tablet bonuses to txt", Settings.LogSeenMods);
-        Checkbox("Use direct Tablet stash path", Settings.UseDirectSpecialStashPath);
-        Checkbox("Allow deep fallback scan for special stash", Settings.AllowSpecialStashDeepFallback);
-        ImGui.TextDisabled("Direct path uses StashElement.StashInventoryPanel[IndexVisibleStash] -> 0 -> 0 -> 0 -> 1 -> 0 -> 0 -> 0.");
-        ImGui.TextDisabled("Keep deep fallback disabled unless the special Tablet stash stops highlighting after a game UI patch.");
+        ImGui.TextDisabled("Typed special stash scan walks visible UI elements and reads item slots without reflection.");
         ImGui.TextDisabled("When enabled, this writes only newly seen tablet internal mods to Plugins\\Temp\\TabletHelper\\TabletModsDump.txt.");
         ImGui.TextDisabled("Roll values are ignored, so 21% and 30% of the same mod are one entry.");
         ImGui.TextDisabled(GetDebugDumpPath());
@@ -686,16 +686,9 @@ public class TabletHelper : BaseSettingsPlugin<TabletHelperSettings>
                 TrackStashItem(item, isQuad ? ItemLocation.QuadStash : ItemLocation.Stash, currentKeys);
         }
 
-        // Special stash tabs, for example the Fragment/Tablet tab, do not always expose
-        // their slots through VisibleStash.VisibleInventoryItems. Some Tablet stash pages
-        // expose a non-empty VisibleInventoryItems collection with stale or incomplete slots,
-        // so the targeted special-tab scan runs whenever the stash panel is visible.
+        // Special stash tabs do not always expose their slots through VisibleStash.VisibleInventoryItems.
         if (_stashPanel?.IsVisible == true)
-        {
-            var foundViaDirectPath = Settings.UseDirectSpecialStashPath.Value && ScanSpecialStashDirectPath(_stashPanel, currentKeys);
-            if (!foundViaDirectPath && Settings.AllowSpecialStashDeepFallback.Value)
-                ScanSpecialStashUiItems(_stashPanel, currentKeys);
-        }
+            ScanSpecialStashUiItems(_stashPanel, currentKeys);
 
         if (_guildStashPanel?.IsVisible == true && _guildStashPanel.VisibleStash?.VisibleInventoryItems != null)
         {
@@ -704,11 +697,7 @@ public class TabletHelper : BaseSettingsPlugin<TabletHelperSettings>
         }
 
         if (_guildStashPanel?.IsVisible == true)
-        {
-            var foundViaDirectPath = Settings.UseDirectSpecialStashPath.Value && ScanSpecialStashDirectPath(_guildStashPanel, currentKeys);
-            if (!foundViaDirectPath && Settings.AllowSpecialStashDeepFallback.Value)
-                ScanSpecialStashUiItems(_guildStashPanel, currentKeys);
-        }
+            ScanSpecialStashUiItems(_guildStashPanel, currentKeys);
 
         if (_merchantPanel?.IsVisible == true && _merchantPanel.VisibleStash?.VisibleInventoryItems != null)
         {
@@ -725,139 +714,47 @@ public class TabletHelper : BaseSettingsPlugin<TabletHelperSettings>
         RemoveMissingItems(currentKeys);
     }
 
-    private bool ScanSpecialStashDirectPath(object root, HashSet<long> currentKeys)
-    {
-        var foundAnyTablet = false;
+    private void ScanSpecialStashUiItems(StashElement stashElement, HashSet<long> currentKeys) {
+        if (stashElement == null || stashElement.Address == 0 ||
+            stashElement.VisibleStash?.InvType != InventoryType.BreachStash)
+            return;
 
-        // Fast path for the known Tablet sub-tab item container.
-        // This still works for the first special page on the current UI layout.
-        var directContainer = TryGetSpecialStashItemsContainer(root);
-        if (directContainer != null && IsUiElementVisible(directContainer))
-            foundAnyTablet |= ScanSpecialStashUiSubtree(directContainer, currentKeys, MaxSpecialStashTargetedScanNodes, MaxSpecialStashTargetedScanDepth);
+        var subTabsRoot = TryGetChildByPath(stashElement.StashInventoryPanel, FragmentsStashSubTabsRootPath);
+        if (subTabsRoot == null)
+            return;
 
-        // Page buttons inside the Tablet stash can swap the active item container without
-        // changing StashElement.IndexVisibleStash or VisibleStash.VisibleInventoryItems.
-        // Scan only the currently visible stash tab root, not the full UI tree, so pages 2/3/4
-        // are discovered without enabling the expensive debug fallback.
-        var visibleTabRoot = TryGetDynamicVisibleStashRoot(root);
-        if (visibleTabRoot != null && !ReferenceEquals(visibleTabRoot, directContainer) && IsUiElementVisible(visibleTabRoot))
-            foundAnyTablet |= ScanSpecialStashUiSubtree(visibleTabRoot, currentKeys, MaxSpecialStashTargetedScanNodes, MaxSpecialStashTargetedScanDepth);
+        for (var i = 0; i < FragmentsStashSubTabCount; i++)
+        {
+            var subTab = TryGetChildAt(subTabsRoot, i);
+            if (subTab?.IsVisible != true)
+                continue;
 
-        return foundAnyTablet;
+            var itemsContainer = TryGetChildByPath(subTab, FragmentsStashVisibleItemsPath);
+            if (itemsContainer == null)
+                return;
+
+            ScanSpecialStashItemContainer(itemsContainer, currentKeys);
+            return;
+        }
     }
 
-    private bool ScanSpecialStashUiSubtree(object root, HashSet<long> currentKeys, int maxNodes, int maxDepth)
+    private void ScanSpecialStashItemContainer(Element itemsContainer, HashSet<long> currentKeys)
     {
-        if (root == null || maxNodes <= 0 || maxDepth < 0)
-            return false;
-
-        var visited = new HashSet<int>();
-        var stack = new Stack<(object Element, int Depth)>();
-        stack.Push((root, 0));
-        var visitedNodes = 0;
-        var foundAnyTablet = false;
-
-        while (stack.Count > 0 && visitedNodes < maxNodes)
+        try
         {
-            var (element, depth) = stack.Pop();
-            if (element == null || depth > maxDepth)
-                continue;
-
-            var elementHash = RuntimeHelpers.GetHashCode(element);
-            if (!visited.Add(elementHash))
-                continue;
-
-            visitedNodes++;
-
-            if (!IsUiElementVisible(element))
-                continue;
-
-            var entity = TryGetUiEntity(element);
-            if (entity != null && IsTabletEntity(entity))
+            foreach (var child in itemsContainer.Children)
             {
-                var rect = TryGetUiRect(element);
-                if (IsUsableRect(rect))
-                {
-                    TrackUiElementItem(element, entity, ItemLocation.SpecialStash, currentKeys);
-                    foundAnyTablet = true;
-                }
+                if (child is { Address: not 0, IsVisible: true })
+                    TryTrackSpecialStashElement(child, currentKeys);
             }
-
-            foreach (var child in GetUiChildren(element))
-                stack.Push((child, depth + 1));
-        }
-
-        return foundAnyTablet;
-    }
-
-    private static object? TryGetSpecialStashItemsContainer(object stashElement)
-    {
-        // Preferred route based on StashElement internals from the UI dump.
-        // This avoids scanning the full StashElement tree and does not rely on the visible stash being index 6.
-        var dynamicContainer = TryGetDynamicSpecialStashItemsContainer(stashElement);
-        if (dynamicContainer != null && IsUiElementVisible(dynamicContainer))
-            return dynamicContainer;
-
-        // Safety fallback for older builds/dumps where the selected index path is unavailable.
-        return TryGetChildByPath(stashElement, LegacySpecialTabletStashItemsContainerPath);
-    }
-
-    private static object? TryGetDynamicSpecialStashItemsContainer(object stashElement)
-    {
-        var visibleTabRoot = TryGetDynamicVisibleStashRoot(stashElement);
-        return visibleTabRoot == null ? null : TryGetChildByPath(visibleTabRoot, SpecialTabletStashItemsRelativePath);
-    }
-
-    private static object? TryGetDynamicVisibleStashRoot(object stashElement)
-    {
-        var inventoryPanel = TryGetObjectProperty(stashElement, "StashInventoryPanel");
-        if (inventoryPanel == null)
-            return null;
-
-        var visibleIndex = TryGetIntProperty(stashElement, "IndexVisibleStash");
-        if (visibleIndex < 0)
-            return null;
-
-        return TryGetChildAt(inventoryPanel, visibleIndex);
-    }
-
-    private static object? TryGetObjectProperty(object element, string propertyName)
-    {
-        try
-        {
-            var property = element.GetType().GetProperty(propertyName, System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance);
-            return property?.GetValue(element);
         }
         catch
         {
-            return null;
+            // Ignore transient UI tree reads while the stash layout is changing.
         }
     }
 
-    private static int TryGetIntProperty(object element, string propertyName)
-    {
-        try
-        {
-            var property = element.GetType().GetProperty(propertyName, System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance);
-            var value = property?.GetValue(element);
-            if (value is int intValue)
-                return intValue;
-            if (value is short shortValue)
-                return shortValue;
-            if (value is long longValue && longValue >= int.MinValue && longValue <= int.MaxValue)
-                return (int)longValue;
-            if (value != null && int.TryParse(value.ToString(), out var parsed))
-                return parsed;
-        }
-        catch
-        {
-            return -1;
-        }
-
-        return -1;
-    }
-
-    private static object? TryGetChildByPath(object root, IReadOnlyList<int> path)
+    private static Element? TryGetChildByPath(Element root, IReadOnlyList<int> path)
     {
         var current = root;
         foreach (var index in path)
@@ -870,128 +767,53 @@ public class TabletHelper : BaseSettingsPlugin<TabletHelperSettings>
         return current;
     }
 
-    private static object? TryGetChildAt(object element, int index)
+    private static Element? TryGetChildAt(Element element, int index)
     {
-        if (index < 0)
+        if (element == null || element.Address == 0 || index < 0)
             return null;
 
-        object? children;
         try
         {
-            var property = element.GetType().GetProperty("Children", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance);
-            children = property?.GetValue(element);
+            var i = 0;
+            foreach (var child in element.Children)
+            {
+                if (i == index)
+                    return child;
+                i++;
+            }
         }
         catch
         {
             return null;
-        }
-
-        if (children is IList list)
-            return index < list.Count ? list[index] : null;
-
-        if (children is not IEnumerable enumerable)
-            return null;
-
-        var i = 0;
-        foreach (var child in enumerable)
-        {
-            if (i == index)
-                return child;
-            i++;
         }
 
         return null;
     }
 
-    private void ScanSpecialStashUiItems(object root, HashSet<long> currentKeys)
-    {
-        const int maxNodes = 1200;
-        const int maxDepth = 18;
-        ScanSpecialStashUiSubtree(root, currentKeys, maxNodes, maxDepth);
-    }
-
-    private static bool IsUiElementVisible(object element)
+    private bool TryTrackSpecialStashElement(Element element, HashSet<long> currentKeys)
     {
         try
         {
-            var property = element.GetType().GetProperty("IsVisible", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance);
-            if (property?.PropertyType == typeof(bool))
-                return (bool)(property.GetValue(element) ?? false);
+            var entity = element.Entity;
+            if (entity == null || !entity.IsValid || !entity.HasComponent<RenderItem>() || !IsTabletEntity(entity))
+                return false;
+
+            var item = element.AsObject<NormalInventoryItem>();
+            if (item?.Item == null || item.Item.Address == 0 || !item.Item.IsValid)
+                return false;
+
+            TrackStashItem(item, ItemLocation.SpecialStash, currentKeys);
+            return true;
         }
         catch
         {
             return false;
         }
-
-        return true;
-    }
-
-    private static Entity? TryGetUiEntity(object element)
-    {
-        try
-        {
-            var property = element.GetType().GetProperty("Entity", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance);
-            return property?.GetValue(element) as Entity;
-        }
-        catch
-        {
-            return null;
-        }
-    }
-
-    private static IEnumerable<object> GetUiChildren(object element)
-    {
-        object? children;
-        try
-        {
-            var property = element.GetType().GetProperty("Children", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance);
-            children = property?.GetValue(element);
-        }
-        catch
-        {
-            yield break;
-        }
-
-        if (children is not IEnumerable enumerable)
-            yield break;
-
-        foreach (var child in enumerable)
-        {
-            if (child != null)
-                yield return child;
-        }
-    }
-
-    private static RectangleF TryGetUiRect(object element)
-    {
-        try
-        {
-            var property = element.GetType().GetProperty("GetClientRectCache", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance);
-            if (property?.GetValue(element) is RectangleF rect)
-                return rect;
-        }
-        catch
-        {
-            // Fall through to method fallback.
-        }
-
-        try
-        {
-            var method = element.GetType().GetMethod("GetClientRect", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance, Type.DefaultBinder, Type.EmptyTypes, null);
-            if (method?.Invoke(element, Array.Empty<object>()) is RectangleF rect)
-                return rect;
-        }
-        catch
-        {
-            // Ignore invalid UI element reads.
-        }
-
-        return default;
     }
 
     private static bool IsUsableRect(RectangleF rect)
     {
-        return rect.Width > 4 && rect.Height > 4 && rect.Left >= -10000 && rect.Top >= -10000;
+        return rect != RectangleF.Empty;
     }
 
     private void TrackInventoryItem(ServerInventory.InventSlotItem item, ItemLocation location, HashSet<long> currentKeys)
@@ -1044,32 +866,6 @@ public class TabletHelper : BaseSettingsPlugin<TabletHelperSettings>
         }
 
         EnqueuePending(new VisibleItemRef { Key = key, StashItem = item, Location = location });
-    }
-
-    private void TrackUiElementItem(object element, Entity entity, ItemLocation location, HashSet<long> currentKeys)
-    {
-        if (entity == null)
-            return;
-
-        var key = GetEntityKey(entity, element);
-        currentKeys.Add(key);
-
-        if (_tablets.TryGetValue(key, out var existing))
-        {
-            existing.UpdateRect(new VisibleItemRef { Key = key, UiElementItem = element, Location = location });
-            return;
-        }
-
-        if (_discarded.Contains(key) || IsAlreadyPending(key))
-            return;
-
-        if (!IsTabletEntity(entity))
-        {
-            _discarded.Add(key);
-            return;
-        }
-
-        EnqueuePending(new VisibleItemRef { Key = key, UiElementItem = element, Location = location });
     }
 
     private bool IsAlreadyPending(long key)
@@ -1747,7 +1543,6 @@ public class TabletHelper : BaseSettingsPlugin<TabletHelperSettings>
         if (Settings.LogSeenMods.Value)
             DebugWindow.LogMsg("[TabletHelper] " + message, 10);
     }
-
 
     private static string GetNextGroupName(TabletTypeSettings typeSettings)
     {

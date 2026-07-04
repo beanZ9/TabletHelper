@@ -28,9 +28,8 @@ internal sealed class VisibleItemRef
     public ItemLocation Location { get; init; }
     public ServerInventory.InventSlotItem? InventoryItem { get; init; }
     public NormalInventoryItem? StashItem { get; init; }
-    public object? UiElementItem { get; init; }
 
-    public Entity? Entity => InventoryItem?.Item ?? StashItem?.Item ?? TryGetEntity(UiElementItem);
+    public Entity? Entity => InventoryItem?.Item ?? StashItem?.Item;
 
     public RectangleF GetRect()
     {
@@ -38,51 +37,6 @@ internal sealed class VisibleItemRef
             return InventoryItem.GetClientRect();
         if (StashItem != null)
             return StashItem.GetClientRectCache;
-        if (UiElementItem != null)
-            return TryGetElementRect(UiElementItem);
-        return default;
-    }
-
-    private static Entity? TryGetEntity(object? element)
-    {
-        if (element == null)
-            return null;
-
-        try
-        {
-            var property = element.GetType().GetProperty("Entity", BindingFlags.Public | BindingFlags.Instance);
-            return property?.GetValue(element) as Entity;
-        }
-        catch
-        {
-            return null;
-        }
-    }
-
-    private static RectangleF TryGetElementRect(object element)
-    {
-        try
-        {
-            var property = element.GetType().GetProperty("GetClientRectCache", BindingFlags.Public | BindingFlags.Instance);
-            if (property?.GetValue(element) is RectangleF rect)
-                return rect;
-        }
-        catch
-        {
-            // Fall through to method fallback.
-        }
-
-        try
-        {
-            var method = element.GetType().GetMethod("GetClientRect", BindingFlags.Public | BindingFlags.Instance, Type.DefaultBinder, Type.EmptyTypes, null);
-            if (method?.Invoke(element, Array.Empty<object>()) is RectangleF rect)
-                return rect;
-        }
-        catch
-        {
-            // Ignore invalid UI element reads.
-        }
-
         return default;
     }
 }

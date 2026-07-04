@@ -33,9 +33,6 @@ public class TabletHelperSettings : ISettings
 
     public ToggleNode LogSeenMods { get; set; } = new ToggleNode(false);
 
-    public ToggleNode UseDirectSpecialStashPath { get; set; } = new ToggleNode(true);
-    public ToggleNode AllowSpecialStashDeepFallback { get; set; } = new ToggleNode(false);
-
     public List<TabletTypeSettings> TabletTypes { get; set; } = TabletTypeSettings.CreateDefaults();
 
     public void EnsureDefaults()
@@ -55,8 +52,6 @@ public class TabletHelperSettings : ISettings
         BorderThickness ??= new RangeNode<int>(3, 1, 8);
         LabelScale ??= new RangeNode<float>(1.0f, 0.5f, 2.0f);
         LogSeenMods ??= new ToggleNode(false);
-        UseDirectSpecialStashPath ??= new ToggleNode(true);
-        AllowSpecialStashDeepFallback ??= new ToggleNode(false);
 
         if (!Enum.IsDefined(typeof(TabletHighlightMode), HighlightMode))
             HighlightMode = TabletHighlightMode.Border;
