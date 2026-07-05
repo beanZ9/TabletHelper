@@ -1,11 +1,10 @@
 using System;
-using System.Collections;
 using System.Collections.Generic;
-using System.Linq;
 using System.Reflection;
 using System.Text;
 using ExileCore2.PoEMemory.Components;
 using ExileCore2.PoEMemory.Elements.InventoryElements;
+using ExileCore2.PoEMemory.FilesInMemory;
 using ExileCore2.PoEMemory.MemoryObjects;
 using ExileCore2.Shared;
 using ExileCore2.Shared.Enums;
@@ -135,17 +134,17 @@ internal sealed class TabletItem
         if (mods == null)
             return;
 
-        try { ExplicitModCount = CountModCollection(mods, "ExplicitMods"); } catch { ExplicitModCount = 0; }
+        ExplicitModCount = mods.ExplicitMods?.Count ?? 0;
         Rarity = mods.ItemRarity;
         Identified = mods.Identified;
 
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        AddModsFromCollection(mods, "ImplicitMods", "Implicit", seen, includeDebugData);
-        AddModsFromCollection(mods, "CorruptionImplicitMods", "CorruptionImplicit", seen, includeDebugData);
-        AddModsFromCollection(mods, "ExplicitMods", "Explicit", seen, includeDebugData);
-        AddModsFromCollection(mods, "EnchantedMods", "Enchant", seen, includeDebugData);
-        AddModsFromCollection(mods, "ItemMods", "ItemMods", seen, includeDebugData);
+        AddModsFromCollection(mods.ImplicitMods, "Implicit", seen, includeDebugData);
+        AddModsFromCollection(mods.CorruptionImplicitMods, "CorruptionImplicit", seen, includeDebugData);
+        AddModsFromCollection(mods.ExplicitMods, "Explicit", seen, includeDebugData);
+        AddModsFromCollection(mods.EnchantedMods, "Enchant", seen, includeDebugData);
+        AddModsFromCollection(mods.ItemMods, "ItemMods", seen, includeDebugData);
 
         foreach (var info in Mods)
             info.AddInternalMatchKeys(InternalMatchKeys);
@@ -165,9 +164,12 @@ internal sealed class TabletItem
         TabletTypeName = ToDisplayName(TabletTypeKey);
     }
 
-    private void AddModsFromCollection(Mods mods, string propertyName, string source, HashSet<string> seen, bool includeDebugData)
+    private void AddModsFromCollection(List<ItemMod>? mods, string source, HashSet<string> seen, bool includeDebugData)
     {
-        foreach (var mod in GetModCollection(mods, propertyName))
+        if (mods == null)
+            return;
+
+        foreach (var mod in mods)
         {
             if (mod == null)
                 continue;
@@ -179,41 +181,6 @@ internal sealed class TabletItem
 
             Mods.Add(info);
         }
-    }
-
-    private static IReadOnlyList<ItemMod> GetModCollection(Mods mods, string propertyName)
-    {
-        var result = new List<ItemMod>();
-        object? value;
-
-        try
-        {
-            var property = mods.GetType().GetProperty(propertyName, BindingFlags.Public | BindingFlags.Instance);
-            value = property?.GetValue(mods);
-        }
-        catch
-        {
-            return result;
-        }
-
-        if (value is not IEnumerable enumerable)
-            return result;
-
-        foreach (var entry in enumerable)
-        {
-            if (entry is ItemMod itemMod)
-                result.Add(itemMod);
-        }
-
-        return result;
-    }
-
-    private static int CountModCollection(Mods mods, string propertyName)
-    {
-        var count = 0;
-        foreach (var _ in GetModCollection(mods, propertyName))
-            count++;
-        return count;
     }
 
     private string DetectTabletType()
@@ -279,9 +246,9 @@ internal sealed class TabletModInfo
     {
         var name = mod.Name ?? string.Empty;
         var displayName = mod.DisplayName ?? string.Empty;
-        var rawName = TryGetString(mod, "RawName");
-        var group = TryGetString(mod, "Group");
-        var translation = TryGetString(mod, "Translation");
+        var rawName = mod.RawName ?? string.Empty;
+        var group = mod.Group ?? string.Empty;
+        var translation = mod.Translation ?? string.Empty;
         var values = new List<int>();
 
         try
@@ -294,8 +261,8 @@ internal sealed class TabletModInfo
             // Some synthetic item mods can throw while values are being updated by memory reads.
         }
 
-        var modRecord = TryGetObject(mod, "ModRecord");
-        var affixType = GuessAffixType(mod, modRecord, source);
+        var modRecord = TryReadModRecord(mod);
+        var affixType = GuessAffixType(modRecord, source);
         var modRecordDebug = includeDebugData ? BuildObjectDebug(modRecord, 24) : string.Empty;
         var searchText = BuildSearchText(source, affixType, name, rawName, displayName, group, translation, values);
 
@@ -406,22 +373,9 @@ internal sealed class TabletModInfo
         return sb.ToString();
     }
 
-    private static string GuessAffixType(ItemMod mod, object? modRecord, string source)
+    private static string GuessAffixType(ModsDat.ModRecord? modRecord, string source)
     {
-        var combined = string.Join(" ", new[]
-        {
-            source,
-            TryGetString(mod, "AffixType"),
-            TryGetString(mod, "GenerationType"),
-            TryGetString(mod, "GenType"),
-            TryGetString(mod, "ModType"),
-            TryGetString(mod, "Type"),
-            TryGetString(modRecord, "AffixType"),
-            TryGetString(modRecord, "GenerationType"),
-            TryGetString(modRecord, "GenType"),
-            TryGetString(modRecord, "ModType"),
-            TryGetString(modRecord, "Type")
-        }).ToLowerInvariant();
+        var combined = string.Join(" ", new[] { source, modRecord?.AffixType.ToString() ?? string.Empty }).ToLowerInvariant();
 
         if (combined.Contains("prefix")) return "Prefix";
         if (combined.Contains("suffix")) return "Suffix";
@@ -456,33 +410,16 @@ internal sealed class TabletModInfo
             sb.Append(' ');
         sb.Append(value);
     }
-
-    private static object? TryGetObject(object? obj, string propertyName)
+    
+    private static ModsDat.ModRecord? TryReadModRecord(ItemMod mod)
     {
-        if (obj == null)
-            return null;
-
         try
         {
-            var property = obj.GetType().GetProperty(propertyName, BindingFlags.Public | BindingFlags.Instance);
-            return property?.GetValue(obj);
+            return mod.ModRecord;
         }
         catch
         {
             return null;
-        }
-    }
-
-    private static string TryGetString(object? obj, string propertyName)
-    {
-        try
-        {
-            var value = TryGetObject(obj, propertyName);
-            return value?.ToString() ?? string.Empty;
-        }
-        catch
-        {
-            return string.Empty;
         }
     }
 

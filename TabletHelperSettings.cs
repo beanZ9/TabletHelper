@@ -25,7 +25,7 @@ public class TabletHelperSettings : ISettings
 
     public ToggleNode SmoothUiRefresh { get; set; } = new ToggleNode(true);
     public RangeNode<int> FastRefreshIntervalMs { get; set; } = new RangeNode<int>(60, 16, 250);
-    public RangeNode<int> ScanIntervalMs { get; set; } = new RangeNode<int>(30, 16, 2000);
+    public RangeNode<int> RescanDebounceFloorMs { get; set; } = new RangeNode<int>(50, 0, 1000);
     public RangeNode<int> ItemsPerTick { get; set; } = new RangeNode<int>(20, 1, 200);
 
     public RangeNode<int> BorderThickness { get; set; } = new RangeNode<int>(3, 1, 8);
@@ -47,7 +47,7 @@ public class TabletHelperSettings : ISettings
         LabelBackgroundAlpha ??= new RangeNode<int>(170, 0, 255);
         SmoothUiRefresh ??= new ToggleNode(true);
         FastRefreshIntervalMs ??= new RangeNode<int>(60, 16, 250);
-        ScanIntervalMs ??= new RangeNode<int>(30, 16, 2000);
+        RescanDebounceFloorMs ??= new RangeNode<int>(50, 0, 1000);
         ItemsPerTick ??= new RangeNode<int>(20, 1, 200);
         BorderThickness ??= new RangeNode<int>(3, 1, 8);
         LabelScale ??= new RangeNode<float>(1.0f, 0.5f, 2.0f);
@@ -106,7 +106,7 @@ public class TabletTypeSettings
     public string Key { get; set; } = string.Empty;
     public string DisplayName { get; set; } = string.Empty;
     public bool Enabled { get; set; } = true;
-    public List<TabletRuleGroup> Groups { get; set; } = new List<TabletRuleGroup>();
+    public List<TabletRuleGroup> Groups { get; set; } = new();
 
     [JsonIgnore]
     public string Header => string.IsNullOrWhiteSpace(DisplayName) ? Key : DisplayName;

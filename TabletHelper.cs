@@ -43,8 +43,9 @@ public class TabletHelper : BaseSettingsPlugin<TabletHelperSettings>
     private StashElement? _ownMerchantPanel;
 
     private long _lastFastRefreshMs;
-    private long _lastFullScanMs;
-    private int _lastContextHash;
+    private long _lastContentScanMs;
+    private int _lastIdentityHash;
+    private int _lastContentHash;
     private int _settingsVersion = 1;
 
     private IngameState InGameState => GameController.IngameState;
@@ -72,39 +73,35 @@ public class TabletHelper : BaseSettingsPlugin<TabletHelperSettings>
             return;
         }
 
-        var contextHash = GetVisibleContextHash();
-        if (contextHash != _lastContextHash)
+        var now = Environment.TickCount64;
+        
+        var identityHash = GetVisibleIdentityHash();
+        var contentHash = GetVisibleContentSignature();
+
+        if (identityHash != _lastIdentityHash)
         {
-            _lastContextHash = contextHash;
+            _lastIdentityHash = identityHash;
+            _lastContentHash = contentHash;
+            _lastContentScanMs = now;
             _tablets.Clear();
             _matchCache.Clear();
             _discarded.Clear();
             _pending.Clear();
             _pendingKeys.Clear();
             _lastFastRefreshMs = 0;
-            _lastFullScanMs = 0;
-        }
-
-        var now = Environment.TickCount64;
-
-        if (Settings.SmoothUiRefresh.Value)
-        {
-            if (now - _lastFastRefreshMs >= Settings.FastRefreshIntervalMs.Value)
-            {
-                _lastFastRefreshMs = now;
-                RefreshKnownTabletRects();
-            }
-
-            if (now - _lastFullScanMs >= Settings.ScanIntervalMs.Value)
-            {
-                _lastFullScanMs = now;
-                ScanVisibleItems();
-            }
-        }
-        else if (now - _lastFullScanMs >= Settings.ScanIntervalMs.Value)
-        {
-            _lastFullScanMs = now;
             ScanVisibleItems();
+        }
+        else if (contentHash != _lastContentHash && now - _lastContentScanMs >= Settings.RescanDebounceFloorMs.Value)
+        {
+            _lastContentHash = contentHash;
+            _lastContentScanMs = now;
+            ScanVisibleItems();
+        }
+
+        if (Settings.SmoothUiRefresh.Value && now - _lastFastRefreshMs >= Settings.FastRefreshIntervalMs.Value)
+        {
+            _lastFastRefreshMs = now;
+            RefreshKnownTabletRects();
         }
 
         ProcessPendingItems(Settings.ItemsPerTick.Value);
@@ -201,9 +198,10 @@ public class TabletHelper : BaseSettingsPlugin<TabletHelperSettings>
         ImGui.Separator();
         Checkbox("Smooth overlay refresh", Settings.SmoothUiRefresh);
         SliderInt("Known tablet rect refresh interval ms", Settings.FastRefreshIntervalMs);
-        SliderInt("Full discovery scan interval ms", Settings.ScanIntervalMs);
+        SliderInt("Rescan debounce floor ms", Settings.RescanDebounceFloorMs);
         SliderInt("Items parsed per tick", Settings.ItemsPerTick);
-        ImGui.TextDisabled("Fast refresh only updates already known tablet rectangles. Full discovery finds new/missing items at a lower rate.");
+        ImGui.TextDisabled("Fast refresh only updates already known tablet rectangles. New/missing items are discovered immediately when the stash or inventory changes.");
+        ImGui.TextDisabled("Rescan debounce floor limits how often a content change (e.g. rapid item edits) can trigger a rescan. 0 disables debouncing.");
 
         ImGui.TextDisabled($"Cached tablets: {_tablets.Count}, pending: {_pending.Count}");
         ImGui.Unindent();
@@ -600,8 +598,7 @@ public class TabletHelper : BaseSettingsPlugin<TabletHelperSettings>
         _ownMerchantPanel = InGameState.IngameUi.OfflineMerchantPanel;
     }
 
-    private bool AnySupportedWindowVisible()
-    {
+    private bool AnySupportedWindowVisible() {
         return (_inventoryPanel?.IsVisible ?? false)
                || (_stashPanel?.IsVisible ?? false)
                || (_guildStashPanel?.IsVisible ?? false)
@@ -609,34 +606,88 @@ public class TabletHelper : BaseSettingsPlugin<TabletHelperSettings>
                || (_ownMerchantPanel?.IsVisible ?? false);
     }
 
-    private int GetVisibleContextHash()
+    private int GetVisibleIdentityHash()
     {
-        unchecked
+        var hash = new HashCode();
+        hash.Add(_inventoryPanel?.IsVisible ?? false);
+        AddStashPanelIdentity(ref hash, _stashPanel);
+        AddStashPanelIdentity(ref hash, _guildStashPanel);
+        AddStashPanelIdentity(ref hash, _ownMerchantPanel);
+        hash.Add(_merchantPanel?.IsVisible ?? false);
+        hash.Add(_merchantPanel?.VisibleStash?.GetHashCode() ?? 0);
+        return hash.ToHashCode();
+    }
+
+    private static void AddStashPanelIdentity(ref HashCode hash, StashElement? panel)
+    {
+        var visible = panel?.IsVisible ?? false;
+        hash.Add(visible);
+        if (!visible)
+            return;
+
+        hash.Add(panel!.VisibleStash?.GetHashCode() ?? 0);
+        hash.Add(panel.IndexVisibleStash);
+        hash.Add(FindVisibleFragmentsItemsContainer(panel)?.GetHashCode() ?? 0);
+    }
+
+    private int GetVisibleContentSignature()
+    {
+        var stashLikeCandidates = GetStashLikeInventoryCandidates(GameController.IngameState.ServerData);
+        return HashCode.Combine(GetPlayerInventoryRequestCounter(), SumStashLikeServerRequestCounters(stashLikeCandidates));
+    }
+
+    private static long SumStashLikeServerRequestCounters(IReadOnlyList<ServerInventory> stashLikeCandidates)
+    {
+        long sum = 0;
+
+        try
         {
-            var hash = 17;
-            AddContext(ref hash, _inventoryPanel?.IsVisible ?? false, 1, GetInventoryCount());
-            AddContext(ref hash, _stashPanel?.IsVisible ?? false, _stashPanel?.VisibleStash?.GetHashCode() ?? 0, _stashPanel?.VisibleStash?.VisibleInventoryItems?.Count ?? 0);
-            AddContext(ref hash, _guildStashPanel?.IsVisible ?? false, _guildStashPanel?.VisibleStash?.GetHashCode() ?? 0, _guildStashPanel?.VisibleStash?.VisibleInventoryItems?.Count ?? 0);
-            AddContext(ref hash, _merchantPanel?.IsVisible ?? false, _merchantPanel?.VisibleStash?.GetHashCode() ?? 0, _merchantPanel?.VisibleStash?.VisibleInventoryItems?.Count ?? 0);
-            AddContext(ref hash, _ownMerchantPanel?.IsVisible ?? false, _ownMerchantPanel?.VisibleStash?.GetHashCode() ?? 0, _ownMerchantPanel?.VisibleStash?.VisibleInventoryItems?.Count ?? 0);
-            return hash;
+            foreach (var candidate in stashLikeCandidates)
+                sum += candidate.ServerRequestCounter;
+        }
+        catch
+        {
+            // Ignore transient reads.
+        }
+
+        return sum;
+    }
+
+    private static List<ServerInventory> GetStashLikeInventoryCandidates(ServerData serverData)
+    {
+        var result = new List<ServerInventory>();
+
+        try
+        {
+            AddStashLikeInventories(serverData.PlayerInventories, result);
+            AddStashLikeInventories(serverData.GuildInventories, result);
+            AddStashLikeInventories(serverData.NPCInventories, result);
+        }
+        catch
+        {
+            // Ignore transient reads.
+        }
+
+        return result;
+    }
+
+    private static void AddStashLikeInventories(IList<InventoryHolder> holders, List<ServerInventory> result)
+    {
+        if (holders == null)
+            return;
+
+        foreach (var holder in holders)
+        {
+            if (holder?.Inventory is { InventSlot: InventorySlotE.StashInventoryId } inventory)
+                result.Add(inventory);
         }
     }
 
-    private static void AddContext(ref int hash, bool visible, int panelHash, int count)
-    {
-        hash = hash * 31 + (visible ? 1 : 0);
-        if (!visible)
-            return;
-        hash = hash * 31 + panelHash;
-        hash = hash * 31 + count;
-    }
-
-    private int GetInventoryCount()
+    private int GetPlayerInventoryRequestCounter()
     {
         try
         {
-            return GameController.IngameState.ServerData.PlayerInventories[0].Inventory.InventorySlotItems.Count;
+            return GameController.IngameState.ServerData.PlayerInventories[0].Inventory.ServerRequestCounter;
         }
         catch
         {
@@ -714,28 +765,33 @@ public class TabletHelper : BaseSettingsPlugin<TabletHelperSettings>
         RemoveMissingItems(currentKeys);
     }
 
-    private void ScanSpecialStashUiItems(StashElement stashElement, HashSet<long> currentKeys) {
+    private void ScanSpecialStashUiItems(StashElement stashElement, HashSet<long> currentKeys)
+    {
+        var itemsContainer = FindVisibleFragmentsItemsContainer(stashElement);
+        if (itemsContainer == null)
+            return;
+
+        ScanSpecialStashItemContainer(itemsContainer, currentKeys);
+    }
+
+    private static Element? FindVisibleFragmentsItemsContainer(StashElement? stashElement)
+    {
         if (stashElement == null || stashElement.Address == 0 ||
             stashElement.VisibleStash?.InvType != InventoryType.BreachStash)
-            return;
+            return null;
 
         var subTabsRoot = TryGetChildByPath(stashElement.StashInventoryPanel, FragmentsStashSubTabsRootPath);
         if (subTabsRoot == null)
-            return;
+            return null;
 
         for (var i = 0; i < FragmentsStashSubTabCount; i++)
         {
             var subTab = TryGetChildAt(subTabsRoot, i);
-            if (subTab?.IsVisible != true)
-                continue;
-
-            var itemsContainer = TryGetChildByPath(subTab, FragmentsStashVisibleItemsPath);
-            if (itemsContainer == null)
-                return;
-
-            ScanSpecialStashItemContainer(itemsContainer, currentKeys);
-            return;
+            if (subTab?.IsVisible == true)
+                return TryGetChildByPath(subTab, FragmentsStashVisibleItemsPath);
         }
+
+        return null;
     }
 
     private void ScanSpecialStashItemContainer(Element itemsContainer, HashSet<long> currentKeys)
@@ -1143,9 +1199,10 @@ public class TabletHelper : BaseSettingsPlugin<TabletHelperSettings>
         _discarded.Clear();
         _pending.Clear();
         _pendingKeys.Clear();
-        _lastContextHash = 0;
+        _lastIdentityHash = 0;
+        _lastContentHash = 0;
         _lastFastRefreshMs = 0;
-        _lastFullScanMs = 0;
+        _lastContentScanMs = 0;
     }
 
     private void DrawGroupLabels(TabletItem tablet, IReadOnlyList<TabletMatchResult> matches)
