@@ -30,9 +30,9 @@ public class TabletHelper : BaseSettingsPlugin<TabletHelperSettings>
     private readonly HashSet<string> _collapsedSettingsNodesThisSession = new HashSet<string>(StringComparer.Ordinal);
     private readonly HashSet<string> _newlyAddedGroupsToOpen = new HashSet<string>(StringComparer.Ordinal);
 
-    private const string PluginVersion = "v1.4";
+    private const string PluginVersion = "v1.5";
 
-    private static readonly int[] FragmentsStashSubTabsRootPath = { 1, 0, 0, 0, 1 };
+    private static readonly int[] FragmentsStashSubTabsRootPath = { 0, 0, 1 };
     private static readonly int[] FragmentsStashVisibleItemsPath = { 0, 0 };
     private const int FragmentsStashSubTabCount = 6;
 
@@ -777,10 +777,10 @@ public class TabletHelper : BaseSettingsPlugin<TabletHelperSettings>
     private static Element? FindVisibleFragmentsItemsContainer(StashElement? stashElement)
     {
         if (stashElement == null || stashElement.Address == 0 ||
-            stashElement.VisibleStash?.InvType != InventoryType.BreachStash)
+            stashElement.VisibleStash?.TextureName != "Art/Textures/Interface/2D/2DArt/UIImages/InGame/MTX/FragmentTab/FragmentStashBG.dds")
             return null;
 
-        var subTabsRoot = TryGetChildByPath(stashElement.StashInventoryPanel, FragmentsStashSubTabsRootPath);
+        var subTabsRoot = TryGetChildByPath(stashElement.VisibleStash, FragmentsStashSubTabsRootPath);
         if (subTabsRoot == null)
             return null;
 
