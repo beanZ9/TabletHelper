@@ -25,7 +25,7 @@ public class TabletHelperSettings : ISettings
 
     public ToggleNode SmoothUiRefresh { get; set; } = new ToggleNode(true);
     public RangeNode<int> FastRefreshIntervalMs { get; set; } = new RangeNode<int>(60, 16, 250);
-    public RangeNode<int> RescanDebounceFloorMs { get; set; } = new RangeNode<int>(50, 0, 1000);
+    public RangeNode<int> RescanDebounceFloorMs { get; set; } = new RangeNode<int>(200, 50, 2000);
     public RangeNode<int> ItemsPerTick { get; set; } = new RangeNode<int>(20, 1, 200);
 
     public RangeNode<int> BorderThickness { get; set; } = new RangeNode<int>(3, 1, 8);
